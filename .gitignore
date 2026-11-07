@@ -1,0 +1,15 @@
+# Local build products and generated validation data
+/build/
+/input.bin
+/cuda_output.bin
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.o
+*.obj
+*.exe
+
+# FPGA tool working directories
+.Xil/
+.ipynb_checkpoints/

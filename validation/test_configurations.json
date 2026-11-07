@@ -1,0 +1,7 @@
+{
+  "rows": 256,
+  "columns": 7000,
+  "dtype": "float32",
+  "atol": 1e-06,
+  "rtol": 0.0001
+}
