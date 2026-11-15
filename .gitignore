@@ -2,6 +2,11 @@
 /build/
 /input.bin
 /cuda_output.bin
+/validation/test_data/
+/validation/profile_data/
+
+# Windows download markers that appear when files are copied into WSL
+*Zone.Identifier
 __pycache__/
 *.py[cod]
 .venv/
