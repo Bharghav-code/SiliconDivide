@@ -44,5 +44,22 @@ improvement is not stated.
 
 ## Candidates not yet tried
 
-- Half-precision input and output, to halve the bytes moved.
-- Vector (`float4`) loads, to issue fewer load instructions for the same data.
+- Half-precision input and output, to halve the bytes moved. Plan
+  (2 December 2026): store fp16, but compute max, exp and sum in fp32
+  (`__half2float` / `__float2half`), as PyTorch does. fp16 has a machine
+  epsilon of about 9.8e-4, and summing thousands of values in fp16 drops the
+  small ones. Check accuracy against an fp64 reference as well as torch's
+  fp16 softmax.
+- Short-row baseline to beat (2 December 2026, CPU vs GPU run, 512 threads
+  per block): 8192 × 256 fp32 in 0.489 ms (about 34 GB/s effective) and fp64
+  in 1.410 ms.
+- Vector loads, to issue fewer load instructions for the same data. Plan
+  (2 December 2026): a vectorized kernel at 128 threads per block for 256
+  columns (`float2` for fp32, `half2` for fp16). Wider loads (`float4`, or
+  8 halves in 16 bytes) would bring a 256-column row down to 64 or 32 threads.
+  At 32 threads a row fits one warp, so the reduction needs only shuffles,
+  with no shared memory or `__syncthreads()`.
+- Separate storage and compute types in the kernel template
+  (`template<typename T_store, typename T_compute>`), choosing the exp
+  function from the compute type. This would also remove the `expf`
+  limitation on fp64.

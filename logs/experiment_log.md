@@ -43,3 +43,178 @@ length (28,000 bytes) not being a multiple of the 128-byte cache line is the
 likely cause and has not been tested.
 
 This is a single profiled launch, not a benchmark result.
+
+## 2 December 2026: CPU vs GPU comparison, first run
+
+**Question.** At what data size does the GPU beat the CPU for softmax, and
+how does CPU ↔ GPU transfer time grow with size? This is separate from the
+15 November suite, which checked the fp32 kernel against PyTorch on skewed
+and other input distributions.
+
+- **Hardware.** RTX 3050 A Laptop GPU, Intel Core 5 210H, WSL2.
+- **Software.** torch 2.9.1, numpy 2.3.5. PyTorch CPU softmax with 12 threads
+  (all logical cores).
+- **Inputs.** `validation/test_CPU_GPU/`: 1 to 8192 rows (powers of two) by
+  256 columns, fp32 and fp64, 1 KiB to 16 MiB per file. Normal, mean 0,
+  standard deviation 4.
+- **Why this shape.** It models the softmax in attention. The scores have
+  shape [batch, heads, seq_q, seq_k] and the softmax runs along seq_k. So the
+  row count is batch × heads × seq_q (large) and the row length is the key
+  sequence length, here 256.
+- **Method.** `validation/cpu_gpu_comparision/`. Host memory is pageable.
+  Every number is the median of 50 timed runs. The GPU binary does one
+  untimed correctness run and 10 untimed H2D + kernel + D2H warmup runs first.
+  The CPU side does 10 untimed `torch.softmax` calls first. GPU timings use
+  cudaEvents, CPU timings use `time.perf_counter`. The kernel launches 512
+  threads per block, so at 256 columns half of each block's threads hold no
+  data (known and accepted for this run).
+- **Data.** This run's values are in
+  `results/comparisons/cpu_gpu_plots/runs/cpu_gpu_run_2026-12-02_071751_pageable_t12.csv`.
+  All numbers in this entry come from this single run. More runs are planned,
+  and their average will go to `cpu_gpu_results.csv` and `cpu_gpu_summary.md`
+  in the same folder.
+
+### Softmax time: CPU vs GPU
+
+| Rows × 256 | fp32 CPU (ms) | fp32 kernel (ms) | fp32 GPU end-to-end (ms) | fp64 CPU (ms) | fp64 kernel (ms) | fp64 GPU end-to-end (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.0022 | 0.072 | 0.208 | 0.0037 | 0.039 | 0.171 |
+| 32 | 0.0104 | 0.012 | 0.167 | 0.0164 | 0.017 | 0.218 |
+| 128 | 0.0159 | 0.045 | 0.248 | 0.0458 | 0.058 | 0.231 |
+| 256 | 0.054 | 0.077 | 0.239 | 0.121 | 0.062 | 0.365 |
+| 512 | 0.330 | 0.043 | 0.386 | 0.178 | 0.117 | 0.810 |
+| 1024 | 0.338 | 0.079 | 0.790 | 0.306 | 0.220 | 1.145 |
+| 2048 | 2.473 | 0.152 | 1.106 | 0.462 | 0.432 | 2.134 |
+| 4096 | 1.250 | 0.307 | 3.403 | 1.871 | 0.734 | 4.610 |
+| 8192 | 2.152 | 0.489 | 3.942 | 5.446 | 1.410 | 8.563 |
+
+**Findings.**
+
+1. **With transfers included, the CPU won at almost every size.** At the
+   largest size the GPU end-to-end path was 1.8× slower than the CPU in fp32
+   (3.94 vs 2.15 ms) and 1.6× slower in fp64 (8.56 vs 5.45 ms). The GPU only
+   came out ahead at two fp32 sizes (16 and 2048 rows), and both are points
+   where the CPU median jumped (finding 6). Up to 8 MiB, if the data starts
+   and ends on the CPU, moving it to the GPU did not pay off in this setup.
+2. **With the data already on the GPU, the kernel overtook the CPU between
+   256 and 512 rows in fp32, and between 128 and 256 rows in fp64.** At 8192
+   rows the kernel was 4.4× faster than the CPU in fp32 (0.489 vs 2.15 ms) and
+   3.9× faster in fp64 (1.41 vs 5.45 ms). Below the crossover the kernel
+   timings (0.01 to 0.08 ms) are mostly launch and event overhead under WSL2,
+   not kernel work.
+3. **Transfers are most of the GPU end-to-end time.** At 8192 rows fp32,
+   H2D + D2H took 3.71 ms of the 3.94 ms total. The kernel was 12% of it.
+4. **For these short rows the kernel moves data well below the GPU's memory
+   bandwidth.** fp32 8192 × 256 moves 16.8 MB (read + write) in 0.489 ms, about
+   34 GB/s. The 15 November profile of 256 × 7000 reached about 190 GB/s.
+   Hypothesis, not yet profiled: each block does only 1 KiB of work with half
+   its threads idle and three barriers, so the kernel is limited by latency
+   and blocks in flight, not by bandwidth. Check with Nsight Compute
+   (achieved occupancy) on 8192 × 256.
+5. **fp64 took 2.9× as long as fp32 at 8192 rows (1.41 vs 0.489 ms) for 2×
+   the bytes.** Hypothesis: the fp64 compare, subtract and divide run at this
+   GPU's low fp64 rate.
+6. **The CPU timings are noisy.** The standard deviation is often larger than
+   the median (256 rows fp32: median 0.054 ms, std 4.37 ms). The medians are
+   not monotonic: fp32 at 2048 rows (2.47 ms) was slower than fp32 at 4096
+   rows (1.25 ms) and than fp64 at 2048 rows (0.46 ms), which moves twice the
+   bytes. The likely cause is thread scheduling with 12 threads under WSL2.
+   Not yet confirmed. The CPU-side crossover points above should be treated
+   as approximate until this is rerun.
+
+### Transfer time and throughput (pageable host memory)
+
+| Size | H2D (ms) | D2H (ms) | H2D (GB/s) | D2H (GB/s) |
+| --- | --- | --- | --- | --- |
+| 1 KiB (fp32 1 row) | 0.083 | 0.081 | 0.01 | 0.01 |
+| 64 KiB (fp32 64 rows) | 0.060 | 0.088 | 1.08 | 0.75 |
+| 256 KiB (fp32 256 rows) | 0.082 | 0.109 | 3.19 | 2.40 |
+| 1 MiB (fp32 1024 rows) | 0.196 | 0.297 | 5.36 | 3.53 |
+| 4 MiB (fp64 2048 rows) | 0.579 | 0.822 | 7.24 | 5.10 |
+| 8 MiB (fp32 8192 rows) | 1.914 | 1.795 | 4.38 | 4.67 |
+| 16 MiB (fp64 8192 rows) | 3.078 | 3.439 | 5.45 | 4.88 |
+
+7. **Below about 256 KiB, transfer time is flat at roughly 0.04 to 0.09 ms
+   per copy.** A fixed per-call cost dominates, so a 1 KiB copy costs about
+   as much as a 256 KiB one. Above about 512 KiB the time grows with the
+   bytes.
+8. **Transfer time depends on bytes, not on dtype.** Plotted against bytes
+   moved, the fp32 and fp64 curves lie on top of each other
+   (`transfer_time_fp32_vs_fp64_line.png`). The exception is 4 MiB: fp32
+   took 1.43 ms H2D and 1.78 ms D2H, while fp64 at the same 4 MiB took 0.58 ms
+   and 0.82 ms. Those two fp32 points have a large spread (std 0.83 and
+   2.24 ms), so this is most likely run-to-run noise.
+9. **Peak throughput was 7.24 GB/s H2D and 5.10 GB/s D2H, both at 4 MiB,**
+   about 28% and 20% of the 25.6 GB/s line. Throughput fell at the next
+   sizes (fp32 4 MiB, fp64 8 MiB) and partly recovered at the largest. Not
+   explained yet. D2H was slower than H2D at most sizes from 256 KiB to 4 MiB.
+   The line is a host memory figure. The PCIe link and the extra staging copy
+   that pageable memory needs are not in it.
+
+### Accuracy (kernel vs `torch.softmax`, same dtype)
+
+All 28 outputs were finite.
+
+| | fp32 | fp64 |
+| --- | --- | --- |
+| Max absolute error | 3.0e-8 (1 row) to 6.0e-7 (8192 rows) | 8.7e-9 to 3.2e-8 |
+| Mean absolute error | about 3.3e-10, flat | about 1.2e-10, flat |
+| Max relative error | 3.0e-7 to 8.4e-7 | 7.6e-7 to 2.0e-6 |
+| Max row-sum deviation | up to 3.1e-7 | up to 6.7e-16 |
+
+10. **fp32 error is a few units in the last place, and it does not
+    accumulate as the matrix grows.** Max relative error of 8.4e-7 is about
+    7 × the fp32 machine epsilon (1.19e-7). The max error rises with the row
+    count because more elements are sampled. Every row is independent and the
+    row length stays 256, so the flat mean error is the better measure. To see
+    error growth from the reductions, the row length has to grow, not the row
+    count.
+11. **fp64 relative error (up to 2.0e-6) is larger than fp32's, and this is
+    what `expf()` predicts.** In the fp64 kernel, x − max is rounded to float
+    before the exponential. With |x − max| up to about 25 for these inputs,
+    that rounding gives a relative error up to about 25 × 2⁻²⁴ ≈ 1.5e-6.
+    PyTorch's fp64 reference has no such rounding. In fp32 both sides round
+    the same way, so they agree more closely.
+12. **The row-sum check cannot catch this.** fp64 row sums stay within
+    6.7e-16 of 1 because the kernel normalizes in double. Each value is off by
+    up to about 1e-6 relative, but they are all off consistently.
+
+### Next runs
+
+- `--pinned`, to separate the cost of pageable memory from the PCIe link.
+- `--threads 1` and a smaller thread count (for example 4), with more
+  iterations, to steady the CPU timings and find where multithreading starts
+  to help.
+- Record the GPU's PCIe generation and link width
+  (`nvidia-smi -q | grep -A3 "Link Width"`).
+- Nsight Compute on 8192 × 256 fp32, to test finding 4.
+
+## 2 December 2026: CPU vs GPU comparison, 21 runs
+
+Same setup as the first run: pageable host memory, 12 CPU threads, 50 timed
+iterations after 10 warmups. Combined value is the median of the 21 per-run
+medians. Full write-up with graphs: `results/comparisons/Comparision.md`.
+Values: `results/comparisons/cpu_gpu_plots/cpu_gpu_summary.md`.
+
+- **Mean vs median.** A few runs had CPU stalls of up to about 17 ms at sizes
+  where a typical run takes about 0.01 ms. The mean of the run medians made
+  the GPU end-to-end path look almost level with the CPU at 8 MiB fp32
+  (0.90×). The median gives 0.68×. Runs are now combined by median, and the
+  mean is kept in the CSV.
+- **End-to-end (copies included): the CPU is faster at every size, and the
+  gap narrows with size.** 57× at one row. At the largest size, 1.46× in fp32
+  (3.86 vs 2.64 ms, 8 MiB) and 1.52× in fp64 (8.22 vs 5.42 ms, 16 MiB).
+- **Kernel only: the GPU is faster from about 512 rows in fp32 and about
+  1024 rows in fp64.** At the largest size, 5.4× in fp32 (0.49 vs 2.64 ms) and
+  3.8× in fp64 (1.41 vs 5.42 ms).
+- **Copies are 78% of the GPU end-to-end time at 8 MiB fp32** (3.03 of
+  3.86 ms).
+- **Copy time** is flat at about 0.05 to 0.07 ms up to about 128 to 256 KiB.
+  Above that it grows in proportion to size (linear in bytes, about 5 to
+  6 GB/s), and it depends only on bytes, not dtype.
+- **Throughput** peaked at 7.0 GB/s H2D (4 MiB) and 5.1 GB/s D2H, 3.7× and 5×
+  below the 25.6 GB/s host memory line. Cause still open. Candidates are the
+  PCIe link width and generation, pageable staging, and WSL2.
+- **Accuracy** is unchanged from the first run (it is deterministic):
+  - fp32 max relative error up to 8.4e-7
+  - fp64 up to 2.0e-6 (the `expf` limitation)

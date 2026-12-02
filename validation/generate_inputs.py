@@ -21,7 +21,7 @@ DEFAULT_COLUMNS = 7000
 DEFAULT_SEED = 1234
 
 OUT_DIR = Path(__file__).resolve().parent / "test_data"
-
+print(OUT_DIR)
 
 def ramp(rows, columns, rng):
     """Every row holds 1, 2, ..., columns."""
@@ -45,13 +45,13 @@ def skewed_low(rows, columns, rng):
     max is subtracted first, so a naive kernel returns 0/0 = NaN here."""
     return rng.normal(loc=-1.0e4, scale=3.0, size=(rows, columns)).astype(np.float32)
 
-
 CASES = {
     "ramp_1_to_n": ramp,
     "random": random_values,
     "skewed_high": skewed_high,
-    "skewed_low": skewed_low,
+    "skewed_low": skewed_low
 }
+
 
 
 def main():
@@ -65,10 +65,11 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
 
-    manifest = {"dtype": "float32", "seed": args.seed, "cases": []}
+    manifest = {"dtype": "float32/float64", "seed": args.seed, "cases": []}
 
     for name, make in CASES.items():
         data = make(args.rows, args.columns, rng)
+        
         assert data.dtype == np.float32
         assert data.shape == (args.rows, args.columns)
 
@@ -94,6 +95,9 @@ def main():
     manifest_path = args.out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"\nManifest: {manifest_path}")
+
+
+
 
 
 if __name__ == "__main__":

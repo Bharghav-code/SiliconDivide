@@ -18,3 +18,28 @@ venv/
 # FPGA tool working directories
 .Xil/
 .ipynb_checkpoints/
+
+# CPU vs GPU comparison inputs (2026-12-02): about 49 MB of binary data that
+# validation/generate_CPU_GPU.py recreates exactly (seed 1234). manifest.json
+# stays tracked; it records the shape and SHA-256 of every file.
+/validation/test_CPU_GPU/**/*.bin
+
+# Empty placeholder; the real file is validation/cpu_gpu_comparision/cpu_gpu_memTransfer.cu
+/validation/cpu_gpu_memTransfer.cu
+
+# Vivado / Vitis HLS / simulator output
+vivado*.jou
+vivado*.log
+vitis_hls.log
+webtalk*
+xsim.dir/
+*.wdb
+*.str
+.ipcache/
+.hbs/
+
+# Editor and OS clutter
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
